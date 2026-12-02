@@ -243,7 +243,6 @@ def ctx_for(
     project = HarnessProject.load(root)
     return make_context(
         project,
-        Settings(),
         feature,
         max_tasks=max_tasks,
         max_batches=max_batches,
@@ -315,7 +314,8 @@ def test_full_loop_approve_end_to_end(tmp_path: Path):
     (logs / "gate_traceability.log").write_text("VERDICT: PASS\n", encoding="utf-8")
 
     out2 = resume(ctx, "approve", "ship it")
-    assert isinstance(out2, dict) and out2["finalized"] is True
+    assert isinstance(out2, dict)
+    assert out2["finalized"] is True
 
     # the work landed on main
     assert (root / "src" / "impl_T1.py").is_file()
@@ -338,12 +338,14 @@ def test_full_loop_approve_end_to_end(tmp_path: Path):
     assert any("branch deleted" in line for line in out2["log"])
     # APPROVAL only exists because the completion gate approved
     approval = (root / "harness" / "specs" / "f2_hub" / "APPROVAL").read_text()
-    assert "ship it" in approval and "completion gate" in approval
+    assert "ship it" in approval
+    assert "completion gate" in approval
     # board + history
     fl = json.loads((root / "harness" / "feature_list.json").read_text())
     assert fl["features"][0]["status"] == "done"
     history = (root / "harness" / "progress" / "history.md").read_text()
-    assert "### f2_hub —" in history and "retro: 1 dispatches · 0 stalls · 0 restarts" in history
+    assert "### f2_hub —" in history
+    assert "retro: 1 dispatches · 0 stalls · 0 restarts" in history
     # main left clean (harness hard rule)
     status = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain"],
@@ -377,7 +379,8 @@ def test_spec_gate_approve_runs_the_feature(tmp_path: Path):
     assert any("spec looks right" in p for p in dispatch.prompts) is False  # spec, not impl
 
     out3 = resume(ctx, "approve", "ship it", cfg)
-    assert isinstance(out3, dict) and out3["finalized"] is True
+    assert isinstance(out3, dict)
+    assert out3["finalized"] is True
     fl = json.loads((root / "harness" / "feature_list.json").read_text())
     assert fl["features"][0]["status"] == "done"
 
@@ -408,7 +411,8 @@ def test_spec_gate_reject_reworks_then_parks(tmp_path: Path):
     assert interrupt_payload(out4)["gate"] == "completion"  # the loop ran to the end
     assert len(spec.prompts) == spec_calls  # the spec-author was NOT called again
     out5 = resume(ctx, "approve", "ship it", cfg)
-    assert isinstance(out5, dict) and out5["finalized"] is True
+    assert isinstance(out5, dict)
+    assert out5["finalized"] is True
 
 
 def test_spec_incomplete_redispatches_then_stalls_out(tmp_path: Path):
@@ -440,7 +444,8 @@ def test_completion_gate_reject_loops_back(tmp_path: Path):
     assert any("add tests for R1" in p for p in dispatch.prompts)
 
     out3 = resume(ctx, "approve", "now good")
-    assert isinstance(out3, dict) and out3["finalized"] is True
+    assert isinstance(out3, dict)
+    assert out3["finalized"] is True
     assert "now good" in (root / "harness" / "specs" / "f2_hub" / "APPROVAL").read_text()
 
 
@@ -465,7 +470,8 @@ def test_reviewer_changes_twice_parks_then_recovers(tmp_path: Path):
     assert any("Human resume note: focus on R2" in p for p in dispatch.prompts)
 
     out3 = resume(ctx, "approve")
-    assert isinstance(out3, dict) and out3["finalized"] is True
+    assert isinstance(out3, dict)
+    assert out3["finalized"] is True
     fl = json.loads((root / "harness" / "feature_list.json").read_text())
     assert fl["features"][0]["status"] == "done"
 
@@ -478,7 +484,8 @@ def test_stall_protocol_reaches_cycle_cap(tmp_path: Path):
     out = invoke(ctx, prepare_seed(ctx, None))
     payload = interrupt_payload(out)
     assert payload["gate"] == "parked"
-    assert "cycle cap" in payload["reason"] and "no progress in 4 dispatches" in payload["reason"]
+    assert "cycle cap" in payload["reason"]
+    assert "no progress in 4 dispatches" in payload["reason"]
 
     with loop_session(root) as saver:
         graph = build_loop_graph(ctx, saver)
@@ -488,7 +495,8 @@ def test_stall_protocol_reaches_cycle_cap(tmp_path: Path):
     assert state["stalls_total"] == 4
     # rejecting the parked gate leaves the feature blocked
     out2 = resume(ctx, "reject")
-    assert isinstance(out2, dict) and "__interrupt__" not in out2
+    assert isinstance(out2, dict)
+    assert "__interrupt__" not in out2
     fl = json.loads((root / "harness" / "feature_list.json").read_text())
     assert fl["features"][0]["status"] == "blocked"
 
@@ -520,7 +528,9 @@ def test_cost_budget_parks_at_end_with_reason(tmp_path: Path):
     ctx = ctx_for(root, dispatch, ScriptedReview(APPROVED), max_tasks=3, max_cost_usd=0.01)
 
     out = invoke(ctx, prepare_seed(ctx, {"cost_usd": 0.5}))
-    assert isinstance(out, dict) and "__interrupt__" not in out and not out.get("finalized")
+    assert isinstance(out, dict)
+    assert "__interrupt__" not in out
+    assert not out.get("finalized")
     assert out["batch"] == ["T1", "T2", "T3"]
     assert "cost budget exhausted" in " ".join(out["log"])
     assert "$0.50 of $0.01" in " ".join(out["log"])
@@ -535,7 +545,9 @@ def test_run_limit_stops_clean_then_re_run_continues(tmp_path: Path):
     ctx = ctx_for(root, dispatch, ScriptedReview(APPROVED), max_tasks=3, max_batches=1)
 
     out = invoke(ctx, prepare_seed(ctx, None))
-    assert isinstance(out, dict) and "__interrupt__" not in out and not out.get("finalized")
+    assert isinstance(out, dict)
+    assert "__interrupt__" not in out
+    assert not out.get("finalized")
     assert out["batch"] == ["T4", "T5"]
 
     # a fresh invocation continues from the persisted state
@@ -550,7 +562,8 @@ def test_run_limit_stops_clean_then_re_run_continues(tmp_path: Path):
     assert dispatch.prompts[0].count("T1") >= 1
     assert "T4, T5" in dispatch.prompts[-1]
     out3 = resume(ctx, "approve")
-    assert isinstance(out3, dict) and out3["finalized"] is True
+    assert isinstance(out3, dict)
+    assert out3["finalized"] is True
 
 
 # ---------- gates (unit) ----------
@@ -561,12 +574,14 @@ def test_run_init_gate_ok_fail_and_marker(tmp_path: Path):
     ctx = ctx_for(root, FakeDispatch(root), ScriptedReview(APPROVED))
 
     ok = run_init_gate(ctx)
-    assert ok.ok and "green" in ok.log
+    assert ok.ok
+    assert "green" in ok.log
 
     init = ctx.worktree / "harness" / "init.sh"
     init.write_text("#!/bin/bash\necho 'tests failed'\nexit 1\n", encoding="utf-8")
     fail = run_init_gate(ctx)
-    assert not fail.ok and "tests failed" in fail.feedback
+    assert not fail.ok
+    assert "tests failed" in fail.feedback
     assert (ctx.worktree / "harness" / "logs" / "f2_hub" / "gate_init.log").is_file()
 
     # exit 0 but no [OK] marker is still a failure (EARS)
@@ -608,14 +623,17 @@ def test_run_trace_gate_skips_and_fails(tmp_path: Path):
         encoding="utf-8",
     )
     fail = run_trace_gate(ctx)
-    assert not fail.ok and "traceability-feature gate FAILED" in fail.feedback
+    assert not fail.ok
+    assert "traceability-feature gate FAILED" in fail.feedback
     ran = (ctx.worktree / "ran.txt").read_text()
-    assert "--all" in ran and f"--feature {ctx.feature.name}" in ran
+    assert "--all" in ran
+    assert f"--feature {ctx.feature.name}" in ran
 
     # `--all` red -> the first pass fails and carries the feedback
     script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     fail = run_trace_gate(ctx)
-    assert not fail.ok and "traceability gate FAILED" in fail.feedback
+    assert not fail.ok
+    assert "traceability gate FAILED" in fail.feedback
 
     # old harness standard without --feature -> degrade to the --all pass
     script.write_text("print('all covered')\n", encoding="utf-8")
@@ -626,7 +644,8 @@ def test_run_audit_gate_levels(tmp_path: Path):
     root = make_repo(tmp_path)  # audit_level basic
     ctx = ctx_for(root, FakeDispatch(root), ScriptedReview(APPROVED))
     basic = run_audit_gate(ctx)
-    assert basic.ok and "basic" in basic.log
+    assert basic.ok
+    assert "basic" in basic.log
 
     root = make_repo(tmp_path / "std", audit_level="standard")
     ctx = ctx_for(root, FakeDispatch(root), ScriptedReview(APPROVED))
@@ -636,7 +655,8 @@ def test_run_audit_gate_levels(tmp_path: Path):
     tools.mkdir(parents=True, exist_ok=True)
     (tools / "audit-security.sh").write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
     fail = run_audit_gate(ctx)
-    assert not fail.ok and "audit-security" in fail.feedback
+    assert not fail.ok
+    assert "audit-security" in fail.feedback
     (tools / "audit-security.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
     assert run_audit_gate(ctx).ok
 
@@ -647,7 +667,8 @@ def test_run_audit_gate_levels(tmp_path: Path):
     (tools / "audit-security.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
     # bench.sh missing is noted, not fatal
     strict = run_audit_gate(ctx)
-    assert strict.ok and "bench: not present" in strict.log
+    assert strict.ok
+    assert "bench: not present" in strict.log
     (tools / "bench.sh").write_text("#!/bin/bash\nexit 2\n", encoding="utf-8")
     assert not run_audit_gate(ctx).ok
 
@@ -715,14 +736,14 @@ def test_record_usage_prices_and_unpriced(tmp_path: Path):
             self.output_tokens = o
 
     # unpriced model: no fake $0.00 spent, delta stays 0
-    assert ctx.record_usage("worker", "remote/zai-glm-flash", _Usage(1000, 500)) == 0.0
+    assert ctx.record_usage("remote/zai-glm-flash", _Usage(1000, 500)) == 0.0
 
     # priced model: 0.5M in + 0.2M out at 2.0/4.0 $/Mtok = 1.8 USD
     ctx.registry._specs["remote/zai-glm-flash"].input_price = 2.0
     ctx.registry._specs["remote/zai-glm-flash"].output_price = 4.0
-    delta = ctx.record_usage("worker", "remote/zai-glm-flash", _Usage(500_000, 200_000))
+    delta = ctx.record_usage("remote/zai-glm-flash", _Usage(500_000, 200_000))
     assert delta == ctx.last_cost == 1.8
-    assert ctx.record_usage("worker", "remote/zai-glm-flash", _Usage(0, 0)) == 0.0
+    assert ctx.record_usage("remote/zai-glm-flash", _Usage(0, 0)) == 0.0
 
 
 
@@ -1030,8 +1051,10 @@ def test_cli_refuses_non_in_progress_features(tmp_path: Path):
 
 def test_cli_gate_without_worktree_errors(tmp_path: Path):
     root = make_repo(tmp_path)
+    settings = Settings()
+    root_arg = str(root)
     with pytest.raises(RuntimeError, match="no feature with a buildwright worktree"):
-        cmd_harness_gate(Settings(), "approve", "", None, str(root))
+        cmd_harness_gate(settings, "approve", "", None, root_arg)
 
 
 def test_gauntlet_park_fix_order_resumes_and_finalizes(tmp_path: Path):
@@ -1065,7 +1088,8 @@ def test_gauntlet_park_fix_order_resumes_and_finalizes(tmp_path: Path):
     assert interrupt_payload(out2)["gate"] == "completion"
 
     out3 = resume(ctx, "approve", "verified by hand")
-    assert isinstance(out3, dict) and out3["finalized"] is True
+    assert isinstance(out3, dict)
+    assert out3["finalized"] is True
 
 
 def test_spec_gate_fix_reworks_the_spec(tmp_path: Path):
@@ -1229,7 +1253,9 @@ def test_autoclose_parent_closes_when_last_slice_done(tmp_path: Path):
     set_feature_status(root, "f2_slice_b", "done")
     assert slice_b.status == "pending"  # stale snapshot, as in the loop
     note = autoclose_parent(project, "f2_slice_b")
-    assert note is not None and "auto-closed" in note and "f2_parent" in note
+    assert note is not None
+    assert "auto-closed" in note
+    assert "f2_parent" in note
     fresh = HarnessProject.load(root)
     parent = next(f for f in fresh.feature_list.features if f.name == "f2_parent")
     assert parent.status == "done"

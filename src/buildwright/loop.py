@@ -64,6 +64,12 @@ MAX_REVIEW_ROUNDS = 2  # CHANGES_REQUESTED in a row → park blocked
 MAX_STALLS = 2  # consecutive stalls → fresh agent instance (restart)
 MAX_SPEC_ROUNDS = 2  # spec-gate rejections in a row → park blocked
 
+# the spec trio's file names, so paths and verification cannot drift
+REQUIREMENTS_FILE = "requirements.md"
+DESIGN_FILE = "design.md"
+TASKS_FILE = "tasks.md"
+SPEC_TRIO = (REQUIREMENTS_FILE, DESIGN_FILE, TASKS_FILE)
+
 # parallel mode: two features committing board flips to main at once would race
 # on git's index.lock — every main-repo mutation takes this lock
 MAIN_LOCK = threading.Lock()
@@ -182,7 +188,7 @@ class LoopContext:
     # debrief evidence sink (one file per episode); None = emission disabled (tests)
     debrief: debrief_log.DebriefSink | None = None
 
-    def record_usage(self, role: str, model_id: str, usage: Any) -> float:
+    def record_usage(self, model_id: str, usage: Any) -> float:
         """Fold one call's token usage into last_cost (phase-4 cost feedback).
 
         Returns the delta in USD; 0.0 when the registry entry carries no
@@ -216,7 +222,6 @@ class LoopContext:
 
 def make_context(
     project: HarnessProject,
-    settings: Settings,
     feature_name: str,
     *,
     max_tasks: int = DEFAULT_MAX_TASKS,
@@ -285,7 +290,7 @@ def _default_dispatch(ctx: LoopContext) -> Callable[[str], str]:
     def dispatch(prompt: str) -> str:
         model_id = ctx.settings.role_model("worker")
         model = ctx.registry.build(model_id)
-        agent = build_implementer(model, ctx.sandbox)
+        agent = build_implementer(model)
         limits = _usage_limits(ctx)
         runlog.emit(
             f"worker ({model_id}): working…"
@@ -293,7 +298,7 @@ def _default_dispatch(ctx: LoopContext) -> Callable[[str], str]:
             ctx.project.root,
         )
         result = agent.run_sync(prompt, deps=ctx.sandbox, usage_limits=_usage_limits(ctx))
-        ctx.record_usage("worker", model_id, result.usage)
+        ctx.record_usage(model_id, result.usage)
         runlog.emit(f"worker → {_short(result.output)}", ctx.project.root)
         return result.output
 
@@ -347,7 +352,7 @@ def _default_spec(ctx: LoopContext) -> Callable[[str], str]:
             return tool_list_dir(run_ctx.deps, path)
 
         result = agent.run_sync(prompt, deps=ctx.sandbox, usage_limits=_usage_limits(ctx))
-        ctx.record_usage("planner", model_id, result.usage)
+        ctx.record_usage(model_id, result.usage)
         runlog.emit(f"spec-author → {_trio_note(ctx)}", ctx.project.root)
         return result.output
 
@@ -406,7 +411,6 @@ def _parse_verdict(text: str, model_type: type[BaseModel]) -> Any:
 
 def _prompted_verdict(
     ctx: LoopContext,
-    role: str,
     model_id: str,
     prompt: str,
     schema_model: type[BaseModel],
@@ -431,7 +435,7 @@ def _prompted_verdict(
     )
     _sandbox_tools(agent)
     result = agent.run_sync(prompt, deps=ctx.sandbox, usage_limits=_usage_limits(ctx))
-    ctx.record_usage(role, model_id, result.usage)
+    ctx.record_usage(model_id, result.usage)
     return _parse_verdict(result.output, schema_model)
 
 
@@ -450,11 +454,11 @@ def _default_gauntlet(ctx: LoopContext) -> Callable[[str], GauntletVerdict]:
         _sandbox_tools(agent)
         try:
             result = agent.run_sync(prompt, deps=ctx.sandbox, usage_limits=_usage_limits(ctx))
-            ctx.record_usage("reviewer", model_id, result.usage)
+            ctx.record_usage(model_id, result.usage)
             verdict = result.output
         except UnexpectedModelBehavior:
             verdict = _prompted_verdict(
-                ctx, "reviewer", model_id, prompt, GauntletVerdict, GAUNTLET_INSTRUCTIONS
+                ctx, model_id, prompt, GauntletVerdict, GAUNTLET_INSTRUCTIONS
             )
         runlog.emit(
             f"gauntlet → {verdict.verdict} ({len(verdict.g2_findings)} G2 findings)",
@@ -480,11 +484,11 @@ def _default_review(ctx: LoopContext) -> Callable[[str], ReviewVerdict]:
         _sandbox_tools(agent)
         try:
             result = agent.run_sync(prompt, deps=ctx.sandbox, usage_limits=_usage_limits(ctx))
-            ctx.record_usage("reviewer", model_id, result.usage)
+            ctx.record_usage(model_id, result.usage)
             verdict = result.output
         except UnexpectedModelBehavior:
             verdict = _prompted_verdict(
-                ctx, "reviewer", model_id, prompt, ReviewVerdict, REVIEW_INSTRUCTIONS
+                ctx, model_id, prompt, ReviewVerdict, REVIEW_INSTRUCTIONS
             )
         runlog.emit(
             f"reviewer → {verdict.verdict} "
@@ -751,7 +755,7 @@ def _finalize(ctx: LoopContext, state: LoopState) -> list[str]:
 
 
 def _read_tasks(ctx: LoopContext) -> list[Task]:
-    path = ctx.worktree / "harness" / "specs" / ctx.feature.name / "tasks.md"
+    path = ctx.worktree / "harness" / "specs" / ctx.feature.name / TASKS_FILE
     if not path.is_file():
         raise FileNotFoundError(
             f"missing {path} (spec = requirements.md + design.md + tasks.md)"
@@ -949,7 +953,7 @@ def _trio_note(ctx: LoopContext) -> str:
     base = ctx.worktree / "harness" / "specs" / ctx.feature.name
     total = sum(
         (base / name).stat().st_size
-        for name in ("requirements.md", "design.md", "tasks.md")
+        for name in SPEC_TRIO
         if (base / name).is_file()
     )
     return f"{total} bytes trio"
@@ -960,14 +964,14 @@ def verify_spec(ctx: LoopContext) -> tuple[bool, str]:
     base = ctx.worktree / "harness" / "specs" / ctx.feature.name
     missing = [
         name
-        for name in ("requirements.md", "design.md", "tasks.md")
+        for name in SPEC_TRIO
         if not (base / name).is_file()
     ]
     if missing:
         return False, f"missing spec files: {', '.join(missing)}"
     if not _read_tasks(ctx):
         return False, "tasks.md has no `- [ ] T<n>:` tasks"
-    requirements = (base / "requirements.md").read_text(encoding="utf-8")
+    requirements = (base / REQUIREMENTS_FILE).read_text(encoding="utf-8")
     if not re.search(r"\bR\d+\b", requirements):
         return False, "requirements.md has no R<n> requirements"
     return True, ""
@@ -996,25 +1000,63 @@ def _feature_status(ctx: LoopContext) -> str:
     return feat.status if feat else ctx.feature.status
 
 
+def _skip_spec_phase(ctx: LoopContext) -> Command | None:
+    """Jump to implementation when the trio is already valid on disk; None = author it.
+
+    Only for a feature that is not being reworked: after a rejection the on-disk
+    trio is the REJECTED one (valid shape, wrong content).
+    """
+    if _feature_status(ctx) not in ("in_progress", "spec_ready"):
+        return None
+    ok, _ = verify_spec(ctx)
+    if not ok:  # invalid/missing trio: (re)author it
+        return None
+    if _feature_status(ctx) != "in_progress":
+        set_feature_status(ctx.project.root, ctx.feature.name, "in_progress")
+        _commit_main_status(ctx.project.root, ctx.feature.name, "in_progress")
+    return Command(goto="implement_batch", update={"spec_approved": True})
+
+
+def _spec_incomplete(
+    ctx: LoopContext, attempts: int, reason: str, log: list[str], cost: float
+) -> Command:
+    """Stall protocol on an incomplete trio: same dispatch again, or park at the cap."""
+    incomplete = f"spec: INCOMPLETE — {reason}"
+    if attempts < ctx.max_batch_attempts:
+        return Command(
+            goto="spec_phase",
+            update={
+                "batch_attempts": attempts,
+                "dispatch_prompt": f"Nothing was written: {reason}. Create the "
+                "spec files now.",
+                "cost_usd": cost,
+                "log": [*log, incomplete],
+            },
+        )
+    return Command(
+        goto="park",
+        update={
+            "park_reason": f"spec incomplete {attempts}× in a row: {reason}",
+            "park_target": "spec_phase",
+            "cost_usd": cost,
+            "log": [*log, incomplete],
+        },
+    )
+
+
 def _spec_node(ctx: LoopContext) -> LoopNode:
     """pending → spec_author → verify → spec_gate. Already in_progress → skip."""
 
     def node(state: LoopState) -> Command:
-        # never skip the author when a rework is pending: after a rejection the
-        # on-disk trio is the REJECTED one (valid shape, wrong content), and
-        # after the 2x-rejection park the human's revision must be verified —
-        # only then does the skip branch apply (park resume clears the rework)
+        # never skip the author while a rework is pending (the trio on disk is
+        # the rejected one); after the 2x-rejection park the human's revision
+        # must be verified — only then does the skip branch apply (park resume
+        # clears the rework)
         reworking = bool(state.get("dispatch_prompt")) or state.get("spec_rounds", 0) > 0
-        if not reworking and _feature_status(ctx) in ("in_progress", "spec_ready"):
-            # specs already prepared (and approved, or auto-approvable): skip the
-            # spec phase and go straight to implementation when the trio is valid
-            ok, _ = verify_spec(ctx)
-            if ok:
-                if _feature_status(ctx) != "in_progress":
-                    set_feature_status(ctx.project.root, ctx.feature.name, "in_progress")
-                    _commit_main_status(ctx.project.root, ctx.feature.name, "in_progress")
-                return Command(goto="implement_batch", update={"spec_approved": True})
-            # invalid/missing trio: fall through and (re)author it
+        if not reworking:
+            skipped = _skip_spec_phase(ctx)
+            if skipped is not None:
+                return skipped
         # a stall re-dispatch opens with what was missing (state-borne feedback)
         ctx.run_spec(_spec_prompt(ctx, state.get("dispatch_prompt", "")))
         cost = round(state.get("cost_usd", 0.0) + ctx.last_cost, 6)
@@ -1025,28 +1067,8 @@ def _spec_node(ctx: LoopContext) -> LoopNode:
         ]
         ok, reason = verify_spec(ctx)
         if not ok:
-            # stall protocol: same dispatch again, opened with what was missing
             attempts = state.get("batch_attempts", 0) + 1
-            if attempts >= ctx.max_batch_attempts:
-                return Command(
-                    goto="park",
-                    update={
-                        "park_reason": f"spec incomplete {attempts}× in a row: {reason}",
-                        "park_target": "spec_phase",
-                        "cost_usd": cost,
-                        "log": [*log, f"spec: INCOMPLETE — {reason}"],
-                    },
-                )
-            return Command(
-                goto="spec_phase",
-                update={
-                    "batch_attempts": attempts,
-                    "dispatch_prompt": f"Nothing was written: {reason}. Create the "
-                    "spec files now.",
-                    "cost_usd": cost,
-                    "log": [*log, f"spec: INCOMPLETE — {reason}"],
-                },
-            )
+            return _spec_incomplete(ctx, attempts, reason, log, cost)
         if ctx.debrief is not None:
             ctx.debrief.step(
                 "spec-author",
@@ -1068,6 +1090,79 @@ def _spec_node(ctx: LoopContext) -> LoopNode:
         )
 
     return node
+
+
+def _approve_spec(ctx: LoopContext, log: list[str]) -> Command:
+    """Approved trio: a parent of slices parks on its map, anything else opens a batch."""
+    set_feature_status(ctx.project.root, ctx.feature.name, "in_progress")
+    _commit_main_status(ctx.project.root, ctx.feature.name, "in_progress")
+    slices = [
+        f for f in ctx.project.feature_list.features
+        if getattr(f, "part_of", None) == ctx.feature.name
+    ]
+    if slices:
+        # a parent with slices gates the map, it does not implement:
+        # dispatching its tasks would cycle-cap on "close at last slice"
+        return Command(
+            goto="park",
+            update={
+                "park_reason": (
+                    f"slice map approved — {len(slices)} slices run as their "
+                    "own features ("
+                    + ", ".join(s.name for s in slices)
+                    + "); the parent waits and closes at the last slice's "
+                    "Completion Gate"
+                ),
+                "park_target": "spec_gate",
+                "spec_approved": True,
+                "log": [
+                    *log,
+                    f"spec gate: approve (parent of {len(slices)} slices — waits)",
+                ],
+            },
+        )
+    batch = next_batch(_read_tasks(ctx), ctx.max_tasks)
+    if not batch:
+        return Command(
+            goto="park",
+            update={
+                "park_reason": (
+                    "spec approved but tasks.md has no pending tasks — a fix "
+                    "must land as new `- [ ] T<n>:` tasks in tasks.md (a fix "
+                    "without a task is noise: the dispatch only moves tasks); "
+                    "add them and approve again"
+                ),
+                "park_target": "spec_phase",
+                "log": [*log, "spec gate: no pending tasks after approval"],
+            },
+        )
+    return Command(
+        goto="implement_batch",
+        update={
+            "spec_approved": True,
+            "spec_rounds": 0,
+            "batch": [t.task_id for t in batch],
+            "log": log,
+        },
+    )
+
+
+def _reject_spec(ctx: LoopContext, state: LoopState, comments: str, log: list[str]) -> Command:
+    """Rejected trio: back to the author, or park once the rejection cap is hit."""
+    rounds = state.get("spec_rounds", 0) + 1
+    log = [*log, f"spec gate: rejected (round {rounds})"]
+    update: LoopState = {"spec_rounds": rounds, "log": log}
+    if rounds < ctx.max_spec_rounds:
+        update["dispatch_prompt"] = (
+            f"Spec rejected by the human (round {rounds}):\n{comments or '(no details)'}"
+        )
+        return Command(goto="spec_phase", update=update)
+    update["park_reason"] = (
+        f"spec rejected {rounds}× — human gate (revise harness/specs/"
+        f"{ctx.feature.name}/ yourself, then approve)"
+    )
+    update["park_target"] = "spec_phase"
+    return Command(goto="park", update=update)
 
 
 def _spec_gate_node(ctx: LoopContext) -> LoopNode:
@@ -1093,71 +1188,8 @@ def _spec_gate_node(ctx: LoopContext) -> LoopNode:
             decision = "reject"
         log = [*state.get("log", []), f"spec gate: {decision}"]
         if decision == "approve":
-            set_feature_status(ctx.project.root, ctx.feature.name, "in_progress")
-            _commit_main_status(ctx.project.root, ctx.feature.name, "in_progress")
-            slices = [
-                f for f in ctx.project.feature_list.features
-                if getattr(f, "part_of", None) == ctx.feature.name
-            ]
-            if slices:
-                # a parent with slices gates the map, it does not implement:
-                # dispatching its tasks would cycle-cap on "close at last slice"
-                return Command(
-                    goto="park",
-                    update={
-                        "park_reason": (
-                            f"slice map approved — {len(slices)} slices run as their "
-                            "own features ("
-                            + ", ".join(s.name for s in slices)
-                            + "); the parent waits and closes at the last slice's "
-                            "Completion Gate"
-                        ),
-                        "park_target": "spec_gate",
-                        "spec_approved": True,
-                        "log": [
-                            *log,
-                            f"spec gate: approve (parent of {len(slices)} slices — waits)",
-                        ],
-                    },
-                )
-            batch = next_batch(_read_tasks(ctx), ctx.max_tasks)
-            if not batch:
-                return Command(
-                    goto="park",
-                    update={
-                        "park_reason": (
-                            "spec approved but tasks.md has no pending tasks — a fix "
-                            "must land as new `- [ ] T<n>:` tasks in tasks.md (a fix "
-                            "without a task is noise: the dispatch only moves tasks); "
-                            "add them and approve again"
-                        ),
-                        "park_target": "spec_phase",
-                        "log": [*log, "spec gate: no pending tasks after approval"],
-                    },
-                )
-            return Command(
-                goto="implement_batch",
-                update={
-                    "spec_approved": True,
-                    "spec_rounds": 0,
-                    "batch": [t.task_id for t in batch],
-                    "log": log,
-                },
-            )
-        rounds = state.get("spec_rounds", 0) + 1
-        log = [*log, f"spec gate: rejected (round {rounds})"]
-        update: LoopState = {"spec_rounds": rounds, "log": log}
-        if rounds >= ctx.max_spec_rounds:
-            update["park_reason"] = (
-                f"spec rejected {rounds}× — human gate (revise harness/specs/"
-                f"{ctx.feature.name}/ yourself, then approve)"
-            )
-            update["park_target"] = "spec_phase"
-            return Command(goto="park", update=update)
-        update["dispatch_prompt"] = (
-            f"Spec rejected by the human (round {rounds}):\n{comments or '(no details)'}"
-        )
-        return Command(goto="spec_phase", update=update)
+            return _approve_spec(ctx, log)
+        return _reject_spec(ctx, state, comments, log)
 
     return node
 
@@ -1228,7 +1260,7 @@ def _short(text: str, limit: int = 160) -> str:
 def _verify_node(ctx: LoopContext) -> LoopNode:
     def node(state: LoopState) -> Command:
         batch_ids = state.get("batch", [])
-        tasks_path = ctx.worktree / "harness" / "specs" / ctx.feature.name / "tasks.md"
+        tasks_path = ctx.worktree / "harness" / "specs" / ctx.feature.name / TASKS_FILE
         if not tasks_path.is_file():
             return Command(
                 goto="park",
@@ -1364,6 +1396,65 @@ def _gate_node(
     return node
 
 
+def _gauntlet_report(ctx: LoopContext, g1: GateOutcome, verdict: GauntletVerdict) -> str:
+    """G4 evidence: the report on disk, with one PASS/FAIL line per pass."""
+    g4_ok = g1.ok and verdict.verdict == "APPROVED"
+    lines = [
+        f"# Gauntlet — {ctx.feature.name}",
+        "",
+        f"- G1 correctness: {'PASS' if g1.ok else 'FAIL'} (harness/tools/gauntlet.sh)",
+        (
+            f"- G2 adversarial: "
+            f"{'PASS' if verdict.verdict == 'APPROVED' else 'REJECT'}"
+            f" ({len(verdict.g2_findings)} findings)"
+        ),
+        (
+            f"- G3 maintainability: "
+            f"{'PASS' if verdict.verdict == 'APPROVED' else 'REJECT'}"
+            f" — {verdict.g3_notes or 'checked'}"
+        ),
+        f"- G4 evidence: {'PASS' if g4_ok else 'FAIL'} (this report, gate logs)",
+        "",
+        "## Summary",
+        "",
+        verdict.summary or "(none)",
+    ]
+    for finding in verdict.g2_findings:
+        lines += ["", f"- [G2] {finding}"]
+    return "\n".join(lines) + "\n"
+
+
+def _gauntlet_rejected(
+    ctx: LoopContext,
+    state: LoopState,
+    verdict: GauntletVerdict,
+    g1: GateOutcome,
+    fails: dict[str, int],
+    cost: float,
+    log: list[str],
+) -> Command:
+    """Rejected gauntlet: back to the implementer, or park once the cycle cap is hit."""
+    rounds = state.get("gauntlet_rounds", 0) + 1
+    update: LoopState = {
+        "gauntlet_rounds": rounds,
+        "cost_usd": cost,
+        "log": log,
+    }
+    findings = (
+        "\n".join(f"- {f}" for f in verdict.g2_findings) or verdict.summary or "(none)"
+    )
+    update["dispatch_prompt"] = (
+        f"Gauntlet {'G1' if not g1.ok else 'G2/G3'} rejected (round {rounds}):\n{findings}\n"
+        "Fix every finding; the gauntlet re-runs from G1 afterwards."
+    )
+    if rounds < ctx.max_review_rounds:
+        return Command(goto="implement_batch", update=update)
+    update["park_reason"] = f"gauntlet rejected {rounds}× in a row — human gate"
+    update["park_target"] = "implement_batch"
+    update["gate_fails"] = fails
+    return Command(goto="park", update=update)
+
+
 def _gauntlet_node(ctx: LoopContext) -> LoopNode:
     """G1–G4 adversarial gauntlet (module: gauntlet). Skipped when not installed.
 
@@ -1401,66 +1492,22 @@ def _gauntlet_node(ctx: LoopContext) -> LoopNode:
 
         # G4 — evidence: report on disk with the four PASS lines
         report = ctx.worktree / "harness" / "progress" / f"gauntlet_{ctx.feature.name}.md"
-        g4_ok = g1.ok and verdict.verdict == "APPROVED"
-        lines_report = [
-            f"# Gauntlet — {ctx.feature.name}",
-            "",
-            f"- G1 correctness: {'PASS' if g1.ok else 'FAIL'} (harness/tools/gauntlet.sh)",
-            (
-                f"- G2 adversarial: "
-                f"{'PASS' if verdict.verdict == 'APPROVED' else 'REJECT'}"
-                f" ({len(verdict.g2_findings)} findings)"
-            ),
-            (
-                f"- G3 maintainability: "
-                f"{'PASS' if verdict.verdict == 'APPROVED' else 'REJECT'}"
-                f" — {verdict.g3_notes or 'checked'}"
-            ),
-            f"- G4 evidence: {'PASS' if g4_ok else 'FAIL'} (this report, gate logs)",
-            "",
-            "## Summary",
-            "",
-            verdict.summary or "(none)",
-        ]
-        for finding in verdict.g2_findings:
-            lines_report += ["", f"- [G2] {finding}"]
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text("\n".join(lines_report) + "\n", encoding="utf-8")
+        report.write_text(_gauntlet_report(ctx, g1, verdict), encoding="utf-8")
         log.append(f"gauntlet: {verdict.verdict} → {report.relative_to(ctx.worktree)}")
 
-        if g1.ok and verdict.verdict == "APPROVED":
-            fails.pop("gauntlet", None)
-            return Command(
-                goto="completion_gate",
-                update={
-                    "gate_fails": fails,
-                    "gauntlet_rounds": 0,
-                    "cost_usd": cost,
-                    "log": log,
-                },
-            )
-
-        rounds = state.get("gauntlet_rounds", 0) + 1
-        update: LoopState = {
-            "gauntlet_rounds": rounds,
-            "cost_usd": cost,
-            "log": log,
-        }
-        findings = (
-            "\n".join(f"- {f}" for f in verdict.g2_findings) or verdict.summary or "(none)"
+        if not (g1.ok and verdict.verdict == "APPROVED"):
+            return _gauntlet_rejected(ctx, state, verdict, g1, fails, cost, log)
+        fails.pop("gauntlet", None)
+        return Command(
+            goto="completion_gate",
+            update={
+                "gate_fails": fails,
+                "gauntlet_rounds": 0,
+                "cost_usd": cost,
+                "log": log,
+            },
         )
-        update["dispatch_prompt"] = (
-            f"Gauntlet {'G1' if not g1.ok else 'G2/G3'} rejected (round {rounds}):\n{findings}\n"
-            "Fix every finding; the gauntlet re-runs from G1 afterwards."
-        )
-        if rounds >= ctx.max_review_rounds:
-            update["park_reason"] = (
-                f"gauntlet rejected {rounds}× in a row — human gate"
-            )
-            update["park_target"] = "implement_batch"
-            update["gate_fails"] = fails
-            return Command(goto="park", update=update)
-        return Command(goto="implement_batch", update=update)
 
     return node
 

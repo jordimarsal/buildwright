@@ -79,7 +79,8 @@ def test_max_tokens_flows_into_model_settings(tmp_path):
     assert registry.spec("local/qwen3").max_tokens == 16384
     model = registry.build("local/qwen3")
     settings = getattr(model, "settings", None)
-    assert settings is not None and settings.get("max_tokens") == 16384
+    assert settings is not None
+    assert settings.get("max_tokens") == 16384
 
 
 def test_build_remote_key_comes_from_dotenv(tmp_path, monkeypatch):

@@ -38,6 +38,7 @@ _STEP_RE = re.compile(
 _RESULT_RE = re.compile(r"^(?P<outcome>\S+)(?:\s+failed_steps=(?P<failed_steps>\S*))?$")
 
 _HEADER = "buildwright run log — evidence of one episode; debrief reads it, never edits it"
+_RESULT_PREFIX = "result:"  # header line closing the episode (absent = still open)
 
 
 def engine_build() -> str:
@@ -109,7 +110,7 @@ class DebriefSink:
                 self._steps.append(
                     (m["role"], m["model"], m["outcome"], m["reason"], m["evidence"])
                 )
-            elif line.startswith("result:"):
+            elif line.startswith(_RESULT_PREFIX):
                 self._finished = True  # episode already closed: nothing left to do
 
     def step(self, role: str, model: str, outcome: str, reason: str, evidence: str) -> None:
@@ -143,7 +144,7 @@ class DebriefSink:
             print(f"debrief: malformed result line {result!r}", file=sys.stderr)
             return None
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(f"result: {result}\n")
+            f.write(f"{_RESULT_PREFIX} {result}\n")
         return result
 
 
@@ -152,9 +153,9 @@ def find_open_episode(base: Path, project_name: str, feature: str) -> Path | Non
     the file a resumed run must keep writing to, so one episode stays one file
     across human gates. Exec dirs are UTC-stamped, so name order is time order.
     None → start a fresh exec dir."""
-    episodes = sorted((base / project_name).glob(f"exec*/{feature}.log"))
-    for path in reversed(episodes):
-        if "result:" not in path.read_text(encoding="utf-8"):
+    episodes = sorted((base / project_name).glob(f"exec*/{feature}.log"), reverse=True)
+    for path in episodes:
+        if _RESULT_PREFIX not in path.read_text(encoding="utf-8"):
             return path
     return None
 
@@ -197,7 +198,7 @@ def _debrief_sink_at(
         )
         if not target_path.exists():
             break
-        if "result:" in target_path.read_text(encoding="utf-8"):
+        if _RESULT_PREFIX in target_path.read_text(encoding="utf-8"):
             counter += 1
             continue
         break  # open but not found by the scan: resume it rather than fork it

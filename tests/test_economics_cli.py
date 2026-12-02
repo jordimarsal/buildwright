@@ -33,7 +33,7 @@ class _FakeClient:
         ]
 
 
-@pytest.fixture()
+@pytest.fixture
 def seeded(tmp_path: Path):
     cfg_dir = tmp_path / "debrief" / "proj" / "exec2026"
     cfg_dir.mkdir(parents=True)
@@ -99,4 +99,5 @@ def test_json_without_path_lands_in_debrief_tree(seeded) -> None:
     art = json.loads((settings.debrief_root / "economics" / "run-42.json").read_text())
     assert art["tool"].startswith("buildwright ")
     assert art["run_id"] == "run-42"
-    assert art["host"] and art["price_source"] == "litellm.cost_per_token"
+    assert art["host"]
+    assert art["price_source"] == "litellm.cost_per_token"

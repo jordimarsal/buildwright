@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,11 @@ from .roles_apply import (
     parse_proposals,
     validate_candidates,
 )
+
+# one wording per flag, shared by the sibling subcommands that declare it
+_YES_HELP = "skip the confirmation prompt"
+_PATH_HELP = "project root (default: cwd)"
+_FEATURE_HELP = "which parked feature (when several)"
 
 
 def _wright(settings: Settings) -> Wright:
@@ -200,27 +206,25 @@ def cmd_harness_status(settings: Settings, path: str | None) -> None:
     print(format_status(project, settings, registry))
 
 
+def _default_feature(project: HarnessProject) -> Feature:
+    """The first runnable feature, in protocol priority order."""
+    for status in ("in_progress", "spec_ready"):
+        found = project.by_status(status)
+        if found:
+            return found[0]
+    pending = project.by_status("pending")
+    if not pending:
+        raise RuntimeError("no feature to run — the queue is empty (all features done?)")
+    return pending[0]
+
+
 def _select_feature(project: HarnessProject, feature: str | None) -> Feature:
-    features = project.feature_list.features
     if feature:
-        feat = next((f for f in features if f.name == feature), None)
+        feat = next((f for f in project.feature_list.features if f.name == feature), None)
         if feat is None:
             raise KeyError(f"feature '{feature}' not found in {project.root}")
     else:
-        in_progress = project.by_status("in_progress")
-        if in_progress:
-            feat = in_progress[0]
-        else:
-            spec_ready = project.by_status("spec_ready")
-            if spec_ready:
-                feat = spec_ready[0]
-            else:
-                pending = project.by_status("pending")
-                if not pending:
-                    raise RuntimeError(
-                        "no feature to run — the queue is empty (all features done?)"
-                    )
-                feat = pending[0]
+        feat = _default_feature(project)
     if feat.status == "blocked":
         raise RuntimeError(
             f"feature '{feat.name}' is blocked — resume it with "
@@ -317,7 +321,6 @@ def _run_one_feature(
     """Run one feature to its next stopping point; True when it finalized."""
     ctx = make_context(
         project,
-        settings,
         feat.name,
         max_tasks=max_tasks,
         max_batches=max_batches,
@@ -360,6 +363,102 @@ def _run_one_feature(
     return bool(isinstance(out, dict) and out.get("finalized"))
 
 
+@dataclass(frozen=True)
+class _RunOptions:
+    """One `harness run` invocation's knobs, so the queue helpers stay small."""
+
+    settings: Settings
+    max_tasks: int
+    max_batches: int
+    features: int
+    path: str | None
+    yes: bool
+    dispatch: Callable[[str], str] | None = None
+    review: Callable[[str], ReviewVerdict] | None = None
+    spec: Callable[[str], str] | None = None
+    gauntlet: Callable[[str], GauntletVerdict] | None = None
+    auto: bool = False
+
+    def detect(self) -> HarnessProject:
+        return HarnessProject.detect(Path(self.path) if self.path else None)
+
+    def run(self, project: HarnessProject, feat: Feature) -> bool:
+        """Run one feature to its next stopping point; True when it finalized."""
+        return _run_one_feature(
+            self.settings,
+            project,
+            feat,
+            self.max_tasks,
+            self.max_batches,
+            self.yes or self.auto,
+            self.dispatch,
+            self.review,
+            self.spec,
+            self.gauntlet,
+            auto=self.auto,
+        )
+
+
+def _reselect(
+    opts: _RunOptions, feature: str | None, limit: int
+) -> tuple[HarnessProject, list[Feature]] | None:
+    """Re-select on fresh disk state; None when --auto must swallow an empty/refused queue."""
+    project = opts.detect()
+    try:
+        selected = _select_features(project, feature, limit)
+    except RuntimeError as exc:
+        if not opts.auto:
+            raise
+        print(f"\nqueue: {exc}")
+        return None
+    return project, selected
+
+
+def _run_queued(opts: _RunOptions, feature: str | None) -> None:
+    """Sequential queue: one feature at a time, re-selecting after every finalize."""
+    done = 0
+    while True:
+        if not opts.auto and done >= max(1, opts.features):
+            return
+        picked = _reselect(opts, feature, 1)
+        if picked is None:
+            return
+        project, (feat,) = picked
+        finalized = opts.run(project, feat)
+        done += 1
+        if feature:
+            return  # explicit --feature: exactly one, even if it just finished
+        if not finalized:
+            print(f"\nqueue: '{feat.name}' waits at a human gate — stopping here")
+            return
+
+
+def _run_together(opts: _RunOptions, project: HarnessProject, selected: list[Feature]) -> None:
+    """Start the selected features together, one thread each (one worktree each)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+        futures = {pool.submit(opts.run, project, feat): feat for feat in selected}
+        for future, feat in futures.items():
+            if not future.result():
+                print(f"\nqueue: '{feat.name}' waits at a human gate — stopping here")
+
+
+def _run_parallel(opts: _RunOptions, feature: str | None) -> None:
+    """Parallel queue: independent features, one wave per invocation unless --auto."""
+    while True:
+        picked = _reselect(opts, feature, max(1, opts.features))
+        if picked is None:
+            return
+        project, selected = picked
+        if not selected:
+            return
+        print(f"parallel: {len(selected)} features starting together")
+        _run_together(opts, project, selected)
+        if feature or not opts.auto:
+            return
+
+
 def cmd_harness_run(
     settings: Settings,
     feature: str | None,
@@ -381,93 +480,32 @@ def cmd_harness_run(
     `parallel: true` the selected features start together, one worktree each —
     main-repo mutations are serialized through MAIN_LOCK.
     """
+    opts = _RunOptions(
+        settings=settings,
+        max_tasks=max_tasks,
+        max_batches=max_batches,
+        features=features,
+        path=path,
+        yes=yes,
+        dispatch=dispatch,
+        review=review,
+        spec=spec,
+        gauntlet=gauntlet,
+        auto=auto,
+    )
     try:
-        project = HarnessProject.detect(Path(path) if path else None)
+        project = opts.detect()
         selected = _select_features(project, feature, max(1, features))
     except RuntimeError as exc:
-        if auto:
-            print(f"queue: {exc}")
-            return
-        raise
-
-    if len(selected) == 1 or not project.feature_list.project.parallel:
-        done = 0
-        while True:
-            if not auto and done >= max(1, features):
-                break
-            project = HarnessProject.detect(Path(path) if path else None)
-            try:
-                (feat,) = _select_features(project, feature, 1)
-            except RuntimeError as exc:
-                if auto:
-                    print(f"\nqueue: {exc}")
-                    break
-                raise
-            finalized = _run_one_feature(
-                settings,
-                project,
-                feat,
-                max_tasks,
-                max_batches,
-                yes or auto,
-                dispatch,
-                review,
-                spec,
-                gauntlet,
-                auto=auto,
-            )
-            done += 1
-            if feature:
-                break  # explicit --feature: exactly one, even if it just finished
-            if not finalized:
-                print(f"\nqueue: '{feat.name}' waits at a human gate — stopping here")
-                break
+        if not auto:
+            raise
+        print(f"queue: {exc}")
         return
 
-    # parallel: independent features, one thread each (one worktree per feature)
-    from concurrent.futures import ThreadPoolExecutor
-
-    while True:
-        project = HarnessProject.detect(Path(path) if path else None)
-        try:
-            selected = _select_features(project, feature, max(1, features))
-        except RuntimeError as exc:
-            if auto:
-                print(f"\nqueue: {exc}")
-                break
-            raise
-        if not selected:
-            break
-        print(f"parallel: {len(selected)} features starting together")
-        with ThreadPoolExecutor(max_workers=len(selected)) as pool:
-            futures = {
-                pool.submit(
-                    _run_one_feature,
-                    settings,
-                    project,
-                    feat,
-                    max_tasks,
-                    max_batches,
-                    yes or auto,
-                    dispatch,
-                    review,
-                    spec,
-                    gauntlet,
-                    auto=auto,
-                ): feat
-                for feat in selected
-            }
-            parked = False
-            for future, feat in futures.items():
-                if not future.result():
-                    print(f"\nqueue: '{feat.name}' waits at a human gate — stopping here")
-                    parked = True
-        if feature:
-            break
-        if parked and not auto:
-            break
-        if not auto:
-            break
+    if len(selected) == 1 or not project.feature_list.project.parallel:
+        _run_queued(opts, feature)
+    else:
+        _run_parallel(opts, feature)
 
 
 def cmd_harness_gate(
@@ -505,7 +543,6 @@ def cmd_harness_gate(
         for feat in candidates:
             ctx = make_context(
                 project,
-                settings,
                 feat.name,
                 dispatch=dispatch,
                 review=review,
@@ -608,6 +645,43 @@ def _print_result(ctx: LoopContext, out: dict[str, Any]) -> None:
         _print_stats(state)
 
 
+def _print_report(report: dict[str, Any]) -> None:
+    """The economics table: one row per role, then the feature's totals."""
+    print(f"{'feature':<24} {'role':<10} {'model':<24} {'in':>8} {'out':>8} "
+          f"{'$':>10} {'gate':>5}")
+    for feat in report["features"]:
+        for r in feat["roles"]:
+            cost = f"{r['cost']:.4f}" if r["cost"] is not None else "?"
+            gate = feat["gate"] or "?"
+            print(f"{feat['feature']:<24} {r['role']:<10} {r['model']:<24} "
+                  f"{r['tokens_in']:>8} {r['tokens_out']:>8} {cost:>10} {gate:>5}")
+        t = feat["totals"]
+        tc = f"{t['cost']:.4f}" if t["cost"] is not None else "?"
+        print(f"{'  total ' + feat['feature']:<24} {'':<10} {'':<24} "
+              f"{t['tokens_in']:>8} {t['tokens_out']:>8} {tc:>10} "
+              f"{feat['gate'] or '?':>5}")
+
+
+def _write_artifact(json_path: str, run_id: str, report: dict[str, Any]) -> None:
+    """Receipt header: what produced these numbers, from where, with which price
+    table — a number without provenance is worse than a gap (spec §4)."""
+    import socket
+
+    from . import __version__ as _bw_version
+    artifact = {
+        "tool": f"buildwright {_bw_version}",
+        "run_id": run_id,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "host": socket.gethostname(),
+        "price_source": "litellm.cost_per_token",
+        "report": report,
+    }
+    p = Path(json_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(artifact, indent=1, ensure_ascii=False))
+    print(f"artifact: {p}")
+
+
 def cmd_economics(settings: Settings, run_id: str, feature: str | None,
                   json_path: str | None) -> int:
     """`economics`: traces → aggregate → table + artifact. Langfuse keys absent → 65
@@ -629,41 +703,14 @@ def cmd_economics(settings: Settings, run_id: str, feature: str | None,
     episodes = _read_gates(settings.debrief_root) if settings.debrief_root else []
     report = _aggregate(traces, episodes)
 
-    print(f"{'feature':<24} {'role':<10} {'model':<24} {'in':>8} {'out':>8} "
-          f"{'$':>10} {'gate':>5}")
-    for feat in report["features"]:
-        for r in feat["roles"]:
-            cost = f"{r['cost']:.4f}" if r["cost"] is not None else "?"
-            gate = feat["gate"] or "?"
-            print(f"{feat['feature']:<24} {r['role']:<10} {r['model']:<24} "
-                  f"{r['tokens_in']:>8} {r['tokens_out']:>8} {cost:>10} {gate:>5}")
-        t = feat["totals"]
-        tc = f"{t['cost']:.4f}" if t["cost"] is not None else "?"
-        print(f"{'  total ' + feat['feature']:<24} {'':<10} {'':<24} "
-              f"{t['tokens_in']:>8} {t['tokens_out']:>8} {tc:>10} "
-              f"{feat['gate'] or '?':>5}")
+    _print_report(report)
     if json_path:
-        # Receipt header: what produced these numbers, from where, with which price
-        # table — a number without provenance is worse than a gap (spec §4).
-        import socket
-
-        from . import __version__ as _bw_version
-        artifact = {
-            "tool": f"buildwright {_bw_version}",
-            "run_id": run_id,
-            "generated_at": datetime.now(UTC).isoformat(),
-            "host": socket.gethostname(),
-            "price_source": "litellm.cost_per_token",
-            "report": report,
-        }
-        p = Path(json_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(artifact, indent=1, ensure_ascii=False))
-        print(f"artifact: {p}")
+        _write_artifact(json_path, run_id, report)
     return 0
 
 
-def main(argv: list[str] | None = None) -> None:
+def _build_parser() -> argparse.ArgumentParser:
+    """The CLI surface: one parser per subcommand, with its help text."""
     parser = argparse.ArgumentParser(
         prog="buildwright",
         description="Per-agent model routing: one model per role, local and remote in the same registry.",
@@ -682,12 +729,12 @@ def main(argv: list[str] | None = None) -> None:
     roles_apply.add_argument(
         "path", nargs="?", default=None, help="proposal file ('-' or omitted = stdin)"
     )
-    roles_apply.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    roles_apply.add_argument("--yes", action="store_true", help=_YES_HELP)
     roles_set = roles_sub.add_parser(
         "set", help="set one role directly: ROLE=model-id (BW_ROLE_ prefix tolerated)"
     )
     roles_set.add_argument("assignment", help="e.g. worker=remote/zai-glm-flash")
-    roles_set.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    roles_set.add_argument("--yes", action="store_true", help=_YES_HELP)
     ask = sub.add_parser("ask", help="run the plan -> execute -> review pipeline")
     ask.add_argument("task")
 
@@ -723,9 +770,7 @@ def main(argv: list[str] | None = None) -> None:
     status = harness_sub.add_parser(
         "status", help="feature board + planned role -> model routing (read-only)"
     )
-    status.add_argument(
-        "path", nargs="?", default=None, help="project root (default: cwd)"
-    )
+    status.add_argument("path", nargs="?", default=None, help=_PATH_HELP)
     run = harness_sub.add_parser(
         "run", help="run the feature queue: spec gate -> batches -> gates -> human gate"
     )
@@ -740,7 +785,7 @@ def main(argv: list[str] | None = None) -> None:
         default=1,
         help="how many features to process in this invocation (default 1)",
     )
-    run.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    run.add_argument("--yes", action="store_true", help=_YES_HELP)
     run.add_argument(
         "--auto",
         action="store_true",
@@ -749,7 +794,7 @@ def main(argv: list[str] | None = None) -> None:
             "runnable features; stop only at parks (errors the models cannot fix)"
         ),
     )
-    run.add_argument("path", nargs="?", default=None, help="project root (default: cwd)")
+    run.add_argument("path", nargs="?", default=None, help=_PATH_HELP)
 
     approve = harness_sub.add_parser(
         "approve",
@@ -760,8 +805,8 @@ def main(argv: list[str] | None = None) -> None:
         nargs="*",
         help="steering note, passed to the implementer; recorded in APPROVAL",
     )
-    approve.add_argument("--feature", default=None, help="which parked feature (when several)")
-    approve.add_argument("--path", default=None, help="project root (default: cwd)")
+    approve.add_argument("--feature", default=None, help=_FEATURE_HELP)
+    approve.add_argument("--path", default=None, help=_PATH_HELP)
 
     reject = harness_sub.add_parser(
         "reject",
@@ -770,8 +815,8 @@ def main(argv: list[str] | None = None) -> None:
     reject.add_argument(
         "comments", nargs="+", help="what to change (fed back to the implementer)"
     )
-    reject.add_argument("--feature", default=None, help="which parked feature (when several)")
-    reject.add_argument("--path", default=None, help="project root (default: cwd)")
+    reject.add_argument("--feature", default=None, help=_FEATURE_HELP)
+    reject.add_argument("--path", default=None, help=_PATH_HELP)
 
     fix = harness_sub.add_parser(
         "fix",
@@ -785,10 +830,57 @@ def main(argv: list[str] | None = None) -> None:
         nargs="*",
         help="what to fix (default: the findings the park is about)",
     )
-    fix.add_argument("--feature", default=None, help="which parked feature (when several)")
-    fix.add_argument("--path", default=None, help="project root (default: cwd)")
+    fix.add_argument("--feature", default=None, help=_FEATURE_HELP)
+    fix.add_argument("--path", default=None, help=_PATH_HELP)
+    return parser
 
-    args = parser.parse_args(argv)
+
+def _dispatch_roles(args: argparse.Namespace, settings: Settings) -> None:
+    if args.roles_cmd == "apply":
+        cmd_roles_apply(settings, args.path, args.yes)
+    elif args.roles_cmd == "set":
+        cmd_roles_set(settings, args.assignment, args.yes)
+    else:
+        cmd_roles(settings)
+
+
+def _dispatch_harness(args: argparse.Namespace, settings: Settings) -> None:
+    if args.hcmd == "status":
+        cmd_harness_status(settings, args.path)
+    elif args.hcmd == "run":
+        cmd_harness_run(
+            settings,
+            args.feature,
+            args.max_tasks,
+            args.max_batches,
+            args.features,
+            args.path,
+            args.yes,
+            auto=args.auto,
+        )
+    else:  # approve | fix | reject — the subcommand name IS the gate decision
+        cmd_harness_gate(
+            settings,
+            args.hcmd,
+            " ".join(args.comments),
+            args.feature,
+            args.path,
+        )
+
+
+def _dispatch(args: argparse.Namespace, settings: Settings) -> None:
+    if args.cmd == "models":
+        cmd_models(settings)
+    elif args.cmd == "roles":
+        _dispatch_roles(args, settings)
+    elif args.cmd == "harness":
+        _dispatch_harness(args, settings)
+    else:
+        cmd_ask(settings, args.task)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _build_parser().parse_args(argv)
     settings = Settings()
     if args.cmd == "economics":
         json_target = args.json_path
@@ -798,55 +890,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(cmd_economics(settings, args.run, args.feature, json_target))
 
     try:
-        if args.cmd == "models":
-            cmd_models(settings)
-        elif args.cmd == "roles":
-            if args.roles_cmd == "apply":
-                cmd_roles_apply(settings, args.path, args.yes)
-            elif args.roles_cmd == "set":
-                cmd_roles_set(settings, args.assignment, args.yes)
-            else:
-                cmd_roles(settings)
-        elif args.cmd == "harness":
-            if args.hcmd == "status":
-                cmd_harness_status(settings, args.path)
-            elif args.hcmd == "run":
-                cmd_harness_run(
-                    settings,
-                    args.feature,
-                    args.max_tasks,
-                    args.max_batches,
-                    args.features,
-                    args.path,
-                    args.yes,
-                    auto=args.auto,
-                )
-            elif args.hcmd == "approve":
-                cmd_harness_gate(
-                    settings,
-                    "approve",
-                    " ".join(args.comments),
-                    args.feature,
-                    args.path,
-                )
-            elif args.hcmd == "fix":
-                cmd_harness_gate(
-                    settings,
-                    "fix",
-                    " ".join(args.comments),
-                    args.feature,
-                    args.path,
-                )
-            else:
-                cmd_harness_gate(
-                    settings,
-                    "reject",
-                    " ".join(args.comments),
-                    args.feature,
-                    args.path,
-                )
-        else:
-            cmd_ask(settings, args.task)
+        _dispatch(args, settings)
     except (KeyError, RuntimeError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)

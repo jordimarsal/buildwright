@@ -52,7 +52,8 @@ def test_resolve_in_sandbox_refuses_escape(tmp_path):
 def test_parse_tasks_and_next_batch_cap():
     tasks = parse_tasks(TASKS_MD)
     assert [t.task_id for t in tasks] == ["T1", "T2", "T3", "T4", "T5", "T6"]
-    assert tasks[0].done and not tasks[1].done
+    assert tasks[0].done
+    assert not tasks[1].done
     batch = next_batch(tasks, max_tasks=3)
     assert [t.task_id for t in batch] == ["T2", "T3", "T4"]
     # harness discipline: never 5+, whatever the ask

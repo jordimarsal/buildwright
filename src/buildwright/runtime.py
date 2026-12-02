@@ -222,8 +222,8 @@ def tool_run_command(sandbox: Sandbox, command: str) -> str:
     return f"exit={proc.returncode}\n{out}"
 
 
-def build_implementer(model: Model, sandbox: Sandbox) -> Agent[Sandbox, str]:
-    """Implementer agent with harness work-mode tools bound to the sandbox."""
+def build_implementer(model: Model) -> Agent[Sandbox, str]:
+    """Implementer agent with harness work-mode tools (they read the run's Sandbox deps)."""
 
     agent: Agent[Sandbox, str] = Agent(
         model, deps_type=Sandbox, instructions=IMPL_INSTRUCTIONS

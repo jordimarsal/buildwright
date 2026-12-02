@@ -41,13 +41,17 @@ class TestAggregateHappyPath:
         assert feat["gate"] is None
         assert len(feat["roles"]) == 1
         r = feat["roles"][0]
-        assert r["role"] == "writer" and r["model"] == "gpt-4o"
-        assert r["tokens_in"] == 100 and r["tokens_out"] == 50
+        assert r["role"] == "writer"
+        assert r["model"] == "gpt-4o"
+        assert r["tokens_in"] == 100
+        assert r["tokens_out"] == 50
         assert r["seconds"] == 2.0
         assert r["cost"] is None
         t = feat["totals"]
-        assert t["tokens_in"] == 100 and t["tokens_out"] == 50
-        assert t["seconds"] == 2.0 and t["cost"] is None
+        assert t["tokens_in"] == 100
+        assert t["tokens_out"] == 50
+        assert t["seconds"] == 2.0
+        assert t["cost"] is None
 
     def test_multiple_traces_same_feature_different_roles(self):
         from buildwright.economics import aggregate
@@ -156,7 +160,8 @@ class TestPriceWithLitellm:
 
         monkeypatch.setattr("buildwright.economics.cost_per_token", lambda **kw: 0.05)
         result = price("claude-sonnet", 50, 25)
-        assert isinstance(result, float) and result > 0
+        assert isinstance(result, float)
+        assert result > 0
 
 
 class TestPriceExceptionPath:
@@ -209,9 +214,12 @@ class TestFetchTracesSuccess:
         result = fetch_traces(client, "run-123")
         assert len(result) == 1
         t = result[0]
-        assert t["model"] == "gpt-4o" and t["role"] == "writer"
-        assert t["feature"] == "auth" and t["tokens_in"] == 100
-        assert t["tokens_out"] == 50 and t["seconds"] == 2.0
+        assert t["model"] == "gpt-4o"
+        assert t["role"] == "writer"
+        assert t["feature"] == "auth"
+        assert t["tokens_in"] == 100
+        assert t["tokens_out"] == 50
+        assert t["seconds"] == 2.0
 
     def test_empty_observations_yields_no_traces(self):
         from buildwright.economics import fetch_traces

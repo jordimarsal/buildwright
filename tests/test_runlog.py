@@ -22,7 +22,9 @@ def test_emit_appends_iso_stamped_line(tmp_path) -> None:
     # ISO stamp prefix (YYYY-MM-DDTHH:MM:SS) + the message
     assert line.endswith("dispatch #1 → done T1")
     date_part = line.split(" ", 1)[0]
-    assert date_part[:4].isdigit() and date_part.count("-") == 2 and "T" in date_part
+    assert date_part[:4].isdigit()
+    assert date_part.count("-") == 2
+    assert "T" in date_part
 
 
 def test_emit_creates_missing_dirs(tmp_path) -> None:

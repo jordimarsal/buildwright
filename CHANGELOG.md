@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tasks' paths. Found in the wild: two mock demos passed unit tests and a
   lenient reviewer; only the live-demo requirement caught them.
 
+### Changed
+
+- **Debt cleanup, no behaviour change.** The spec/gauntlet nodes and the
+  `harness run` queue were split into named helpers (same branches, same
+  commands), spec-trio file names and the shared CLI flag help moved into
+  constants, and three dead parameters left the internal API: `make_context`
+  (it always anchors `Settings` to the project `.env`), `record_usage` (the role
+  never influenced pricing) and `runtime.build_implementer` (tools read the
+  sandbox from the run deps).
+
 ### Fixed
 
 - **A human-revised spec survives a park approve.** The 2×-rejection park told

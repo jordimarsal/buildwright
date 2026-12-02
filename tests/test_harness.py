@@ -113,7 +113,8 @@ def test_format_status_shows_board_and_planned_routing(tmp_path):
     project = HarnessProject.detect(make_project(tmp_path))
     text = format_status(project, Settings(models_file="/dev/null"), small_registry())
     assert "demo" in text
-    assert "f1_core" in text and "f3_auth" in text
+    assert "f1_core" in text
+    assert "f3_auth" in text
     assert "ROLE -> MODEL" in text
     assert "local/llamacpp" in text
     # worker -> remote/zai-glm-flash is not in the small registry: flagged, not fatal

@@ -14,8 +14,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_CANDIDATE_RE = re.compile(r"^\+\s*bw_role_([A-Za-z0-9_]+)=(\S+)\s*$", re.IGNORECASE)
-_PROPOSAL_RE = re.compile(r"^proposal:\s*(.*)$")
+# `(?a:\w)` is ASCII-only \w (role names are ASCII): spelled concisely, with no
+# duplicate range in the class and no backtracking trap.
+_CANDIDATE_RE = re.compile(r"^\+\s*bw_role_((?a:\w)+)=(\S+)\s*$", re.IGNORECASE)
+_PROPOSAL_RE = re.compile(r"^proposal:")
 
 _LINE_KINDS: tuple[tuple[str, str], ...] = (
     ("minus", "- "),
@@ -58,6 +60,73 @@ class _Entry:
     why: list[str] = field(default_factory=list)
 
 
+def _bump(saw: dict[str, int], kind: str) -> None:
+    """Count one line kind (``saw`` feeds the refusal summary)."""
+    saw[kind] = saw.get(kind, 0) + 1
+
+
+def _scan_candidate(
+    line: str,
+    saw: dict[str, int],
+    entries: dict[str, _Entry],
+    conflicts: list[str],
+) -> tuple[bool, str | None]:
+    """Read a ``+ BW_ROLE_<ROLE>=<model>`` line.
+
+    Returns ``(matched, role)``: ``matched`` tells the caller the line is a
+    candidate block (so it is not re-read as a malformed ``+`` line), ``role``
+    is the role that owns the following ``why`` lines (None after a conflict).
+    """
+    m = _CANDIDATE_RE.match(line)
+    if m is None:
+        return False, None
+    _bump(saw, "plus")
+    role, role_env = canonical_role(m.group(1))
+    model = m.group(2)
+    prev = entries.get(role)
+    if prev is not None and prev.model != model:
+        conflicts.append(
+            f"role {role} proposed twice with different models: {prev.model} vs {model}"
+        )
+        return True, None
+    if role not in entries:
+        entries[role] = _Entry(model=model, role_env=role_env)
+    return True, role
+
+
+def _line_kind(line: str) -> str | None:
+    """The first ``_LINE_KINDS`` prefix the line starts with, if any."""
+    for kind, prefix in _LINE_KINDS:
+        if line.startswith(prefix):
+            return kind
+    return None
+
+
+def _apply_line(
+    line: str,
+    saw: dict[str, int],
+    entries: dict[str, _Entry],
+    conflicts: list[str],
+    last_role: str | None,
+) -> str | None:
+    """Classify one line, fold it into the accumulators, return the new ``last_role``."""
+    if _PROPOSAL_RE.match(line):
+        _bump(saw, "proposal")
+        return None  # a why line before its `+` belongs to the next block
+    matched, role = _scan_candidate(line, saw, entries, conflicts)
+    if matched:
+        return role if role is not None else last_role
+    if line.startswith("+ "):
+        _bump(saw, "plus_malformed")
+        return last_role
+    kind = _line_kind(line)
+    if kind is not None:
+        _bump(saw, kind)
+        if kind == "why" and last_role is not None:
+            entries[last_role].why.append(line)
+    return last_role
+
+
 def parse_proposals(text: str) -> ParseResult:
     """Extract the apply candidates from debrief's proposal text.
 
@@ -72,34 +141,7 @@ def parse_proposals(text: str) -> ParseResult:
     last_role: str | None = None
 
     for line in text.splitlines():
-        if _PROPOSAL_RE.match(line):
-            saw["proposal"] = saw.get("proposal", 0) + 1
-            last_role = None  # a why line before its `+` belongs to the next block
-            continue
-        m = _CANDIDATE_RE.match(line)
-        if m:
-            saw["plus"] = saw.get("plus", 0) + 1
-            role, role_env = canonical_role(m.group(1))
-            model = m.group(2)
-            prev = entries.get(role)
-            if prev is not None and prev.model != model:
-                conflicts.append(
-                    f"role {role} proposed twice with different models: {prev.model} vs {model}"
-                )
-                continue
-            if role not in entries:
-                entries[role] = _Entry(model=model, role_env=role_env)
-            last_role = role
-            continue
-        if line.startswith("+ "):
-            saw["plus_malformed"] = saw.get("plus_malformed", 0) + 1
-            continue
-        for kind, prefix in _LINE_KINDS:
-            if line.startswith(prefix):
-                saw[kind] = saw.get(kind, 0) + 1
-                if kind == "why" and last_role is not None:
-                    entries[last_role].why.append(line)
-                break
+        last_role = _apply_line(line, saw, entries, conflicts, last_role)
 
     if conflicts:
         return ParseResult(candidates=(), conflicts=tuple(conflicts), saw=saw)
