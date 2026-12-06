@@ -21,6 +21,58 @@ models:
     model: qwen3-4b
     context_window: 16384
 
+  # --------- estol local (RTX 5080 x2 — pins d'ASSIGNACIO.md / skill llama-slots) ---------
+  # Regla d'or: mai 8999 i 8080 alhora (VRAM i RAM — el qwen4 de llama.cpp hi posa
+  # ~25GB d'experts). El 8080 serveix UN model segons la config arrencada.
+  - id: local/qwen4
+    label: Qwen4-35B-A3B UD-Q4_K_XL (llama.cpp 8999, experts a RAM, context 1M)
+    kind: local
+    base_url: http://127.0.0.1:8999/v1
+    model: Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002
+    context_window: 1048576
+
+  - id: local/strata-qwen4
+    label: qwen4-35b-a3b-q4km (Strata 8080, 2 slots x 262144, MTP + visio)
+    kind: local
+    base_url: http://127.0.0.1:8080/v1
+    model: qwen4-35b-a3b-q4km
+    context_window: 262144
+
+  - id: local/strata
+    label: qwen3.8-flash-next-iq3_xxs (Strata 8080)
+    kind: local
+    base_url: http://127.0.0.1:8080/v1
+    model: qwen3.8-flash-next-iq3_xxs
+    context_window: 131072
+
+  - id: local/inkling2
+    label: Inkling-2-Mini-UD-Q4_K_M (llama.cpp 8999)
+    kind: local
+    base_url: http://127.0.0.1:8999/v1
+    model: Inkling-2-Mini-UD-Q4_K_M
+    context_window: 65536
+
+  - id: local/qwen36
+    label: qwen36-35b-distill-mxfp4_moe (llama.cpp 8999, el mes rapid)
+    kind: local
+    base_url: http://127.0.0.1:8999/v1
+    model: qwen36-35b-distill-mxfp4_moe
+    context_window: 49061
+
+  - id: local/qwen38
+    label: Qwen3.8-27B-UD-Q3_K_XL (llama.cpp 8999, visio via mmproj)
+    kind: local
+    base_url: http://127.0.0.1:8999/v1
+    model: Qwen3.8-27B-UD-Q3_K_XL
+    context_window: 131072
+
+  - id: local/gemma4
+    label: gemma-4-26B-A4B-it-UD-Q5_K_XL (llama.cpp 8999)
+    kind: local
+    base_url: http://127.0.0.1:8999/v1
+    model: gemma-4-26B-A4B-it-UD-Q5_K_XL
+    context_window: 184748
+
   # ---------------- remote ----------------
   - id: remote/gpt-4o-mini
     label: GPT-4o mini
