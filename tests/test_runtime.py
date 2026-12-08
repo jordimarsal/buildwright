@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from buildwright.runtime import (
+    DEFAULT_ALLOWED_COMMANDS,
     Sandbox,
     command_allowed,
     create_worktree,
@@ -38,6 +39,19 @@ def test_command_allowed_matches_prefixes():
     assert not command_allowed("uv sync", allowed)
     assert not command_allowed("rm -rf /", allowed)
     assert not command_allowed("git statusx", allowed)
+
+
+def test_default_allowlist_covers_godot_stack():
+    # GDScript stack (spec 2026-12-08): engine headless runs, gdtoolkit and
+    # the vendored gdUnit4 runner are first-class gate commands.
+    for prefix in (
+        "godot --headless --path . --quit",
+        "gdlint .",
+        "gdformat --check .",
+        "gdparse src/main.gd",
+        "./addons/gdUnit4/runtest.sh -a res://tests",
+    ):
+        assert command_allowed(prefix, DEFAULT_ALLOWED_COMMANDS), prefix
 
 
 def test_resolve_in_sandbox_refuses_escape(tmp_path):
