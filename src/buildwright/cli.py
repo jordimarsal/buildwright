@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -141,8 +142,7 @@ def _gate_and_write(changes: list[PlanChange], yes: bool) -> None:
             print(f"  {why}")
         if ch.env_wins:
             print(
-                f"  warning: {ch.role_env} is set in your environment and wins"
-                " over .env — unset it"
+                f"  warning: {ch.role_env} is set in your environment and wins over .env — unset it"
             )
     for ch in changes:
         if ch.noop:
@@ -167,7 +167,11 @@ def cmd_roles_apply(settings: Settings, path: str | None, yes: bool) -> None:
         _refuse(list(result.conflicts))
     if not result.candidates:
         saw = ", ".join(f"{kind}×{n}" for kind, n in sorted(result.saw.items()))
-        _refuse([f"no '+ BW_ROLE_<ROLE>=<model>' lines in the input (saw: {saw or 'nothing recognizable'})"])
+        _refuse(
+            [
+                f"no '+ BW_ROLE_<ROLE>=<model>' lines in the input (saw: {saw or 'nothing recognizable'})"
+            ]
+        )
     _gate_and_write(_validated_changes(settings, list(result.candidates)), yes)
 
 
@@ -280,8 +284,7 @@ def _select_features(project: HarnessProject, feature: str | None, budget: int) 
     runnable = [
         f
         for f in project.feature_list.features
-        if f.status in ("in_progress", "spec_ready")
-        or (f.status == "pending" and f.runnable(done))
+        if f.status in ("in_progress", "spec_ready") or (f.status == "pending" and f.runnable(done))
     ]
     if not runnable:
         raise RuntimeError("no feature to run — the queue is empty (all features done?)")
@@ -334,8 +337,9 @@ def _run_one_feature(
     # lines stream from the loop nodes, result: closes the episode at finalize.
     ctx.debrief = _debrief_sink(settings, project, feat.name)
     tracer = get_tracer(settings)
-    with loop_session(project.root) as saver, tracer.span(
-        "buildwright.harness.loop", feature=feat.name
+    with (
+        loop_session(project.root) as saver,
+        tracer.span("buildwright.harness.loop", feature=feat.name),
     ):
         graph = build_loop_graph(ctx, saver)
         cfg: RunnableConfig = {"configurable": {"thread_id": feat.name}}
@@ -552,23 +556,35 @@ def cmd_harness_slice(
     Refuses while features are in_progress or blocked.
     """
     project = HarnessProject.detect(Path(path) if path else None)
-    busy = [
-        f.name
-        for f in project.feature_list.features
-        if f.status in ("in_progress", "blocked")
-    ]
+    busy = [f.name for f in project.feature_list.features if f.status in ("in_progress", "blocked")]
     if busy:
-        raise RuntimeError(
-            "cannot slice while features are in flight: " + ", ".join(busy)
-        )
+        raise RuntimeError("cannot slice while features are in flight: " + ", ".join(busy))
     concept_path = project.root / "concept.md"
     if not concept_path.is_file():
         raise RuntimeError("no concept.md — write the concept first")
     concept = concept_path.read_text(encoding="utf-8")
-    board_state = "\n".join(
-        f"- {f.name}: {f.status}" for f in project.feature_list.features
-    ) or "(empty board)"
-    prompt = f"CONCEPT:\n{concept}\n\nCURRENT BOARD:\n{board_state}"
+    board_state = (
+        "\n".join(f"- {f.name} [{f.status}]: {f.title}" for f in project.feature_list.features)
+        or "(empty board)"
+    )
+    # The slicer must know what ALREADY EXISTS: without the project tree it
+    # re-proposes implemented work (it only sees board names, not contents).
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files"],
+            cwd=project.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        existing_files = "\n".join(f"  {path}" for path in tracked[:200])
+        files_section = (
+            "EXISTING PROJECT FILES (already implemented — your slices must "
+            f"add value beyond these):\n{existing_files}"
+        )
+    except (subprocess.CalledProcessError, OSError):
+        files_section = ""
+    prompt = f"CONCEPT:\n{concept}\n\nCURRENT BOARD:\n{board_state}\n\n{files_section}"
 
     tracer = get_tracer(settings)
     with tracer.span("buildwright.harness.slice"):
@@ -580,9 +596,7 @@ def cmd_harness_slice(
 
     proposal_path = project.root / ".farga" / "feature-proposal.json"
     proposal_path.parent.mkdir(parents=True, exist_ok=True)
-    proposal_path.write_text(
-        proposal.model_dump_json(indent=2), encoding="utf-8"
-    )
+    proposal_path.write_text(proposal.model_dump_json(indent=2), encoding="utf-8")
     print(f"slice proposal written: {proposal_path} ({len(proposal.features)} features)")
     for feature in proposal.features:
         print(f"  - {feature.name}: {feature.title}")
@@ -627,8 +641,9 @@ def cmd_harness_gate(
             + (f" (feature '{feature}')" if feature else "")
         )
     tracer = get_tracer(settings)
-    with loop_session(project.root) as saver, tracer.span(
-        "buildwright.harness.gate", decision=decision
+    with (
+        loop_session(project.root) as saver,
+        tracer.span("buildwright.harness.gate", decision=decision),
     ):
         parked: list[tuple[LoopContext, Any]] = []
         for feat in candidates:
@@ -690,8 +705,7 @@ def _print_gate(ctx: LoopContext, payload: Any) -> None:
         print(f"  spec trio at harness/specs/{ctx.feature.name}/ (read it yourself)")
         print("  approve → buildwright harness approve [comments]")
         runlog.emit(
-            f"run: {ctx.feature.name} parked at spec gate — review the trio, "
-            "then approve/reject",
+            f"run: {ctx.feature.name} parked at spec gate — review the trio, then approve/reject",
             ctx.project.root,
         )
         print('  reject  → buildwright harness reject "what to change in the spec"')
@@ -700,10 +714,10 @@ def _print_gate(ctx: LoopContext, payload: Any) -> None:
         print(f"\n[parked] {ctx.feature.name} is blocked")
         print(f"  reason: {payload.get('reason', '?')}")
         print("  approve → buildwright harness approve   (resumes the loop)")
-        print('  reject  → buildwright harness reject    (leaves it blocked)')
+        print("  reject  → buildwright harness reject    (leaves it blocked)")
         print(
-            '  fix     → buildwright harness fix [comments]  '
-            '(comments go to the implementer; caps reset)'
+            "  fix     → buildwright harness fix [comments]  "
+            "(comments go to the implementer; caps reset)"
         )
         runlog.emit(
             f"run: {ctx.feature.name} parked — {payload.get('reason', '?')}",
@@ -724,10 +738,7 @@ def _print_result(ctx: LoopContext, out: dict[str, Any]) -> None:
     if parked:
         _print_gate(ctx, parked[0].value)
     elif state.get("finalized"):
-        print(
-            f"\n[done] {ctx.feature.name} — merged to main, APPROVAL written, "
-            "status done"
-        )
+        print(f"\n[done] {ctx.feature.name} — merged to main, APPROVAL written, status done")
         print(f"  {retro_line(state)}")
         runlog.emit(f"run: {ctx.feature.name} done — merged to main", ctx.project.root)
     else:
@@ -738,19 +749,22 @@ def _print_result(ctx: LoopContext, out: dict[str, Any]) -> None:
 
 def _print_report(report: dict[str, Any]) -> None:
     """The economics table: one row per role, then the feature's totals."""
-    print(f"{'feature':<24} {'role':<10} {'model':<24} {'in':>8} {'out':>8} "
-          f"{'$':>10} {'gate':>5}")
+    print(f"{'feature':<24} {'role':<10} {'model':<24} {'in':>8} {'out':>8} {'$':>10} {'gate':>5}")
     for feat in report["features"]:
         for r in feat["roles"]:
             cost = f"{r['cost']:.4f}" if r["cost"] is not None else "?"
             gate = feat["gate"] or "?"
-            print(f"{feat['feature']:<24} {r['role']:<10} {r['model']:<24} "
-                  f"{r['tokens_in']:>8} {r['tokens_out']:>8} {cost:>10} {gate:>5}")
+            print(
+                f"{feat['feature']:<24} {r['role']:<10} {r['model']:<24} "
+                f"{r['tokens_in']:>8} {r['tokens_out']:>8} {cost:>10} {gate:>5}"
+            )
         t = feat["totals"]
         tc = f"{t['cost']:.4f}" if t["cost"] is not None else "?"
-        print(f"{'  total ' + feat['feature']:<24} {'':<10} {'':<24} "
-              f"{t['tokens_in']:>8} {t['tokens_out']:>8} {tc:>10} "
-              f"{feat['gate'] or '?':>5}")
+        print(
+            f"{'  total ' + feat['feature']:<24} {'':<10} {'':<24} "
+            f"{t['tokens_in']:>8} {t['tokens_out']:>8} {tc:>10} "
+            f"{feat['gate'] or '?':>5}"
+        )
 
 
 def _write_artifact(json_path: str, run_id: str, report: dict[str, Any]) -> None:
@@ -759,6 +773,7 @@ def _write_artifact(json_path: str, run_id: str, report: dict[str, Any]) -> None
     import socket
 
     from . import __version__ as _bw_version
+
     artifact = {
         "tool": f"buildwright {_bw_version}",
         "run_id": run_id,
@@ -773,15 +788,17 @@ def _write_artifact(json_path: str, run_id: str, report: dict[str, Any]) -> None
     print(f"artifact: {p}")
 
 
-def cmd_economics(settings: Settings, run_id: str, feature: str | None,
-                  json_path: str | None) -> int:
+def cmd_economics(
+    settings: Settings, run_id: str, feature: str | None, json_path: str | None
+) -> int:
     """`economics`: traces → aggregate → table + artifact. Langfuse keys absent → 65
     (nothing to read, never a fake report)."""
     tracer = get_tracer(settings)
     client = getattr(tracer, "_client", None)
     if client is None:
-        print("economics: Langfuse is not configured (keys absent) — nothing to read",
-              file=sys.stderr)
+        print(
+            "economics: Langfuse is not configured (keys absent) — nothing to read", file=sys.stderr
+        )
         return 65
     traces = _fetch_traces(client, run_id)
     if feature:
@@ -835,9 +852,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     econ.add_argument("--run", required=True, help="Langfuse run (trace) id")
     econ.add_argument("--feature", default=None, help="limit the report to one feature slug")
-    econ.add_argument("--json", dest="json_path", nargs="?", const="", default=None,
-                      help="write the artifact JSON (to PATH, or to the central "
-                           "debrief tree when PATH is omitted)")
+    econ.add_argument(
+        "--json",
+        dest="json_path",
+        nargs="?",
+        const="",
+        default=None,
+        help="write the artifact JSON (to PATH, or to the central "
+        "debrief tree when PATH is omitted)",
+    )
 
     harness = sub.add_parser(
         "harness",
@@ -865,11 +888,11 @@ def _build_parser() -> argparse.ArgumentParser:
     run = harness_sub.add_parser(
         "run", help="run the feature queue: spec gate -> batches -> gates -> human gate"
     )
-    run.add_argument("--feature", default=None, help="feature name (default: first in_progress/pending)")
-    run.add_argument("--max-tasks", type=int, default=3, help="batch size cap (1-4)")
     run.add_argument(
-        "--max-batches", type=int, default=10, help="batch budget for this invocation"
+        "--feature", default=None, help="feature name (default: first in_progress/pending)"
     )
+    run.add_argument("--max-tasks", type=int, default=3, help="batch size cap (1-4)")
+    run.add_argument("--max-batches", type=int, default=10, help="batch budget for this invocation")
     run.add_argument(
         "--features",
         type=int,
@@ -914,9 +937,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "reject",
         help="abort — leaves the feature blocked (spec gate: re-author with comments)",
     )
-    reject.add_argument(
-        "comments", nargs="+", help="what to change (fed back to the implementer)"
-    )
+    reject.add_argument("comments", nargs="+", help="what to change (fed back to the implementer)")
     reject.add_argument("--feature", default=None, help=_FEATURE_HELP)
     reject.add_argument("--path", default=None, help=_PATH_HELP)
 

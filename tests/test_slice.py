@@ -79,9 +79,7 @@ def test_slice_refuses_while_features_are_in_flight(tmp_path: Path) -> None:
         cmd_harness_slice(Settings(models_file="/dev/null"), str(root), apply=False)
 
 
-def test_slice_writes_the_proposal_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_slice_writes_the_proposal_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _make_slice_project(tmp_path, "done")
 
     cmd_harness_slice(
@@ -111,9 +109,7 @@ def test_slice_apply_merges_with_next_ids_and_dedupes_names(tmp_path: Path) -> N
         dispatch=lambda prompt: PROPOSAL_JSON,
     )
 
-    board = json.loads(
-        (root / "harness" / "feature_list.json").read_text(encoding="utf-8")
-    )
+    board = json.loads((root / "harness" / "feature_list.json").read_text(encoding="utf-8"))
     names = [f["name"] for f in board["features"]]
     assert names == ["walkthrough", "walkthrough_2", "rooms_ui"]
     statuses = [f["status"] for f in board["features"]]
@@ -134,3 +130,32 @@ def test_slicer_agent_is_wired_to_the_planner_role() -> None:
         wright.slicer()
 
     assert used == ["planner"]
+
+
+def test_slice_prompt_includes_the_existing_project_files(tmp_path: Path) -> None:
+    """The slicer must see what is already implemented, or it re-proposes
+    built work (a board only says 'done', not what the files are)."""
+    root = _make_slice_project(tmp_path, "done")
+    (root / "core" / "economy.gd").parent.mkdir(parents=True, exist_ok=True)
+    (root / "core" / "economy.gd").write_text("# existing core", encoding="utf-8")
+    import subprocess
+
+    for cmd in (
+        ["git", "init", "-b", "main"],
+        ["git", "add", "-A"],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "init"],
+    ):
+        subprocess.run(cmd, cwd=root, capture_output=True, check=True)
+
+    captured_prompts: list[str] = []
+
+    cmd_harness_slice(
+        Settings(models_file="/dev/null"),
+        str(root),
+        apply=False,
+        dispatch=lambda prompt: captured_prompts.append(prompt) or PROPOSAL_JSON,
+    )
+
+    assert captured_prompts, "the slicer never received a prompt"
+    assert "EXISTING PROJECT FILES" in captured_prompts[0]
+    assert "core/economy.gd" in captured_prompts[0]
