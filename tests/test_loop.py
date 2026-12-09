@@ -1286,3 +1286,11 @@ def test_worktree_locks_feature_list_readonly(tmp_path: Path):
     mode = stat.S_IMODE(fl.stat().st_mode)
     assert mode & 0o222 == 0, f"feature_list.json is writable (mode {oct(mode)})"
     assert os.access(fl, os.R_OK)  # still readable for the worker's context
+
+
+def test_request_limit_default_leaves_headroom_for_tool_heavy_batches():
+    """50 requests starve tool-heavy batches (2 tasks ≈ dozens of tool calls);
+    the default must leave headroom while keeping the runaway-loop guard."""
+    from buildwright.config import Settings
+
+    assert Settings().request_limit == 150
