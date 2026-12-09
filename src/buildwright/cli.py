@@ -14,7 +14,7 @@ import yaml
 from langgraph.types import Command, RunnableConfig
 
 from . import debrief_log, runlog
-from .agents import Wright
+from .agents import SliceProposal, Wright
 from .config import ROLES, Settings
 from .economics import (
     aggregate as _aggregate,
@@ -508,6 +508,97 @@ def cmd_harness_run(
         _run_parallel(opts, feature)
 
 
+def _apply_slice_to_feature_list(
+    feature_list_data: dict[str, Any], proposal: SliceProposal
+) -> dict[str, Any]:
+    """Append the proposed features with the next ids, deduping name slugs.
+
+    Pure: returns the new feature_list data (protocol v1 keys preserved).
+    """
+    features = feature_list_data.setdefault("features", [])
+    existing_names = {f["name"] for f in features}
+    next_id = max((f.get("id", 0) for f in features), default=0) + 1
+    for sliced in proposal.features:
+        name = sliced.name
+        suffix = 2
+        while name in existing_names:
+            name = f"{sliced.name}_{suffix}"
+            suffix += 1
+        existing_names.add(name)
+        features.append(
+            {
+                "id": next_id,
+                "name": name,
+                "title": sliced.title,
+                "description": sliced.description,
+                "acceptance": sliced.acceptance,
+                "status": "pending",
+            }
+        )
+        next_id += 1
+    return feature_list_data
+
+
+def cmd_harness_slice(
+    settings: Settings,
+    path: str | None,
+    apply: bool,
+    dispatch: Callable[[str], str] | None = None,
+) -> None:
+    """Slice the concept into a proposed feature list via the planner role.
+
+    Writes `.farga/feature-proposal.json`; `--apply` merges it into
+    harness/feature_list.json (pending features appended after existing ones).
+    Refuses while features are in_progress or blocked.
+    """
+    project = HarnessProject.detect(Path(path) if path else None)
+    busy = [
+        f.name
+        for f in project.feature_list.features
+        if f.status in ("in_progress", "blocked")
+    ]
+    if busy:
+        raise RuntimeError(
+            "cannot slice while features are in flight: " + ", ".join(busy)
+        )
+    concept_path = project.root / "concept.md"
+    if not concept_path.is_file():
+        raise RuntimeError("no concept.md — write the concept first")
+    concept = concept_path.read_text(encoding="utf-8")
+    board_state = "\n".join(
+        f"- {f.name}: {f.status}" for f in project.feature_list.features
+    ) or "(empty board)"
+    prompt = f"CONCEPT:\n{concept}\n\nCURRENT BOARD:\n{board_state}"
+
+    tracer = get_tracer(settings)
+    with tracer.span("buildwright.harness.slice"):
+        if dispatch is not None:
+            proposal = SliceProposal.model_validate_json(dispatch(prompt))
+        else:
+            agent = _wright(settings).slicer()
+            proposal = agent.run_sync(prompt).output
+
+    proposal_path = project.root / ".farga" / "feature-proposal.json"
+    proposal_path.parent.mkdir(parents=True, exist_ok=True)
+    proposal_path.write_text(
+        proposal.model_dump_json(indent=2), encoding="utf-8"
+    )
+    print(f"slice proposal written: {proposal_path} ({len(proposal.features)} features)")
+    for feature in proposal.features:
+        print(f"  - {feature.name}: {feature.title}")
+    print("review it, then `buildwright harness slice --apply` to add them")
+
+    if apply:
+        board_path = project.root / "harness" / "feature_list.json"
+        feature_list_data = json.loads(board_path.read_text(encoding="utf-8"))
+        _apply_slice_to_feature_list(feature_list_data, proposal)
+        board_path.write_text(
+            json.dumps(feature_list_data, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"applied: {len(proposal.features)} features added to the board")
+
+
 def cmd_harness_gate(
     settings: Settings,
     decision: str,
@@ -796,6 +887,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("path", nargs="?", default=None, help=_PATH_HELP)
 
+    slice = harness_sub.add_parser(
+        "slice",
+        help="slice the concept into a proposed feature list (planner role)",
+    )
+    slice.add_argument(
+        "--apply",
+        action="store_true",
+        help="merge the proposal into harness/feature_list.json",
+    )
+    slice.add_argument("--path", default=None, help=_PATH_HELP)
+
     approve = harness_sub.add_parser(
         "approve",
         help="resume a parked gate — optional comments steer the implementer",
@@ -858,6 +960,8 @@ def _dispatch_harness(args: argparse.Namespace, settings: Settings) -> None:
             args.yes,
             auto=args.auto,
         )
+    elif args.hcmd == "slice":
+        cmd_harness_slice(settings, args.path, args.apply)
     else:  # approve | fix | reject — the subcommand name IS the gate decision
         cmd_harness_gate(
             settings,

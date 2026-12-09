@@ -29,6 +29,21 @@ class Review(BaseModel):
     comments: str
 
 
+class SlicedFeature(BaseModel):
+    """One proposed vertical slice of a concept."""
+
+    name: str = Field(pattern=r"^[a-z0-9_]+$")
+    title: str
+    description: str
+    acceptance: list[str] = Field(min_length=2, max_length=5)
+
+
+class SliceProposal(BaseModel):
+    """Structured output of the slicer agent: the proposed feature list."""
+
+    features: list[SlicedFeature] = Field(min_length=2, max_length=8)
+
+
 ModelFactory = Callable[[str], Model]  # role -> Model (tests use TestModel)
 
 
@@ -55,6 +70,20 @@ class Wright:
             instructions=(
                 "You are a task planner. Break the user task into 1-5 concrete steps. "
                 "Set needs_strong_model=true only for hard reasoning or code-heavy tasks."
+            ),
+        )
+
+    def slicer(self) -> Agent[None, SliceProposal]:
+        return Agent(
+            self.model_for("planner"),
+            output_type=SliceProposal,
+            instructions=(
+                "You slice a product concept into vertical, user-facing "
+                "features. Walking skeleton first. Each slice is demoable on "
+                "its own and sized so an implementer finishes it in a few "
+                "batches. 2-6 slices total. Names are snake_case slugs unique "
+                "on the board. Acceptance lists 2-4 concrete, checkable "
+                "criteria. Never repeat what the board already marks done."
             ),
         )
 
