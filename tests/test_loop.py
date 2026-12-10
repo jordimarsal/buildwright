@@ -1293,4 +1293,4 @@ def test_request_limit_default_leaves_headroom_for_tool_heavy_batches():
     the default must leave headroom while keeping the runaway-loop guard."""
     from buildwright.config import Settings
 
-    assert Settings().request_limit == 150
+    assert Settings().request_limit == 300

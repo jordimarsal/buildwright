@@ -32,7 +32,7 @@ START → plan (local)  →  execute (remote)  →  review (local)  →  END
 Each node is a PydanticAI agent; the model is decided by the **role** in
 `Settings` (`BW_ROLE_*`), resolved against the `models.yaml` registry.
 
-The implementer's **request budget** is `BW_REQUEST_LIMIT` (default 150
+The implementer's **request budget** is `BW_REQUEST_LIMIT` (default 300
 requests per agent run): every tool call the implementer makes costs one
 request, so tool-heavy batches with local models need headroom. Exceeding it
 fails the run with `request_limit exceeded` — resume with `run` to continue

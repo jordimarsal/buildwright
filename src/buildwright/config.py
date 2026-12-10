@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     # the implementer makes costs a request: tool-heavy batches with local
     # models routinely exceed 50. The limit still guards against runaway
     # tool-call loops. 0 / None = no limit. Env: BW_REQUEST_LIMIT.
-    request_limit: int | None = 150
+    request_limit: int | None = 300
 
     # Cost budget per run (USD, acumulat sobre cost_usd). 0 = sense límit.
     max_cost_usd: float = 0.0
